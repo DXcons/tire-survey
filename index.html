@@ -841,21 +841,28 @@ const DemoAnim = (() => {
 // ================= 質問の定義（アンケート図.png のフロー） =================
 // id：質問の番号 / multi：複数選択 / next：次の質問
 //   next が文字列 → 常にその質問へ、オブジェクト → 選んだ選択肢ごとに分岐（'*' はそれ以外）、'END' → 終了
+//   when：{ q: 質問id, any: [選択肢...] } → その質問でどれかを選んだ人にだけ出す（選んでいなければ飛ばして next へ）
 const DEFAULT_QUESTIONS = [
-  { id: 'Q1', text: '車検以外で、お車やタイヤの点検を普段おこないますか？',
+  { id: 'Q1', text: '車検以外で、ご自宅等でタイヤの点検を普段からおこないますか？',
     choices: ['はい', 'いいえ'], next: { 'はい': 'Q2', 'いいえ': 'Q3' } },
   { id: 'Q2', text: 'ご自身が感じる、タイヤ点検の難しいポイントはどこですか？', multi: true,
     choices: ['傷の程度（使ってよいか）', '溝の程度（まだ使えるか）', '耐用年数の確認', '内圧の測定', '特になし'], next: 'Q3' },
   { id: 'Q3', text: '動画のサービスをどう思いますか？',
     choices: ['是非つかいたい', '無料なら使いたい', '興味ない', '嫌だ'], next: { '嫌だ': 'Q5', '*': 'Q4' } },
-  { id: 'Q4', text: '動画のサービスがあるお店を、優先して使いたいと思いますか？',
+  { id: 'Q4', text: 'ガソリンの値段が同じなら、動画のサービスがあるお店を優先して使いたいですか？',
     choices: ['はい', 'いいえ'], next: 'Q6' },
   { id: 'Q5', text: '動画のサービスで、嫌な点はどこですか？', multi: true,
     choices: ['撮影される点', '不安を煽られる', 'タイヤ購入に誘導されそう'], next: 'END' },
   { id: 'Q6', text: 'このようなサービスを受けられると嬉しいのは、どんな場所ですか？', multi: true,
     choices: ['ガソリンスタンド', '高速道路の入口', '高速道路サービスエリア', 'スーパーや出先の駐車場', 'ご自身のスマホアプリ'], next: 'Q7' },
-  { id: 'Q7', text: '動画のサービスで、追加で欲しい機能はありますか？', multi: true,
-    choices: ['タイヤの買い替え時期の提案', '最適なタイヤの提案', '特になし'], next: 'END' },
+  { id: 'Q7', text: 'なぜガソリンスタンドを選びましたか？', multi: true,
+    when: { q: 'Q6', any: ['ガソリンスタンド'] },
+    choices: ['車やタイヤを意識する場所だから', '普段から行く場所だから', 'タイヤを売ってるから'], next: 'Q8' },
+  { id: 'Q8', text: 'なぜ高速道路を選びましたか？', multi: true,
+    when: { q: 'Q6', any: ['高速道路の入口', '高速道路サービスエリア'] },
+    choices: ['タイヤのバーストが怖いから', '長距離走行は燃費が気になるから', 'しっかり止まって、しっかり曲がってほしいから', '普段いかない場所への移動は不安だから'], next: 'Q9' },
+  { id: 'Q9', text: '新しいタイヤを選ぶときに困ることはありますか？', multi: true,
+    choices: ['いつ交換すべきか分かりづらい', '自分にとって嬉しい機能（燃費、静粛性、長持ち等）がどれか分かりづらい', '費用対効果が分からない'], next: 'END' },
 ];
 const EXCLUSIVE = /^(特になし|とくになし|なし)$/;   // 複数選択でこれを選ぶと他の選択は外れる
 const KEY_Q = 'tireSurvey.questions.v2';
@@ -905,13 +912,33 @@ function targets(q) {   // この質問から進む可能性のある質問id
   } else set.add(nextId(q, null));
   return [...set];
 }
+// when 付きの質問：出す条件を満たすか。true＝出す、false＝飛ばす、null＝まだ分からない（条件の質問に未回答）
+function shown(q) {
+  if (!q.when) return true;
+  const x = session && session.answers[q.when.q];
+  if (!x) return null;
+  const picked = Array.isArray(x.a) ? x.a : [x.a];
+  return q.when.any.some((c) => picked.includes(c));
+}
+function skipHidden(id) {   // 出さない質問を飛ばして、実際に出す質問idを返す
+  const seen = new Set();
+  while (id !== 'END' && !seen.has(id)) {
+    const q = qById(id);
+    if (!q || shown(q) !== false) return id;
+    seen.add(id);
+    id = nextId(q, null);
+  }
+  return 'END';
+}
 function pathLen(id, longest, seen = new Set()) {   // ここから終了までの質問数（最長/最短）
   if (id === 'END' || seen.has(id)) return 0;
   const q = qById(id);
   if (!q) return 0;
   seen.add(id);
   const ls = targets(q).map((t) => pathLen(t, longest, new Set(seen)));
-  return 1 + (longest ? Math.max(...ls) : Math.min(...ls));
+  const s = shown(q);
+  const self = s === false ? 0 : s === null && !longest ? 0 : 1;
+  return self + (longest ? Math.max(...ls) : Math.min(...ls));
 }
 
 // ---------- 画面遷移 ----------
@@ -988,7 +1015,7 @@ $('btn-next').addEventListener('click', () => {
 function commit(q, ans) {
   if (!session) return;
   session.answers[q.id] = { a: ans, at: new Date() };
-  const nx = nextId(q, ans);
+  const nx = skipHidden(nextId(q, ans));
   if (nx === 'END' || !qById(nx) || session.path.includes(nx)) { finish(); return; }
   session.path.push(nx);
   renderQuestion();
@@ -1173,7 +1200,7 @@ $('btn-video-reset').addEventListener('click', async () => {
 });
 
 // ================= 質問の差し替え（Excel） =================
-// A=No, B=質問, C=選択肢（、区切り）, D=複数選択（○）, E=次の質問
+// A=No, B=質問, C=選択肢（、区切り）, D=複数選択（○）, E=次の質問, F=出す条件（例：6=ガソリンスタンド）
 function toId(v) {
   const s = String(v ?? '').trim().replace(/^[QqＱｑ]/, '');
   if (/^(終了|おわり|END)$/i.test(s)) return 'END';
@@ -1186,7 +1213,9 @@ function rowsToQuestions(rows) {
     if (!r || r.length < 3) return;
     const id = toId(r[0]);
     const text = String(r[1] ?? '').trim();
-    const choices = String(r[2] ?? '').split(/[、,，\n]/).map((s) => s.trim()).filter(Boolean);
+    const cs = String(r[2] ?? '').replace(/\r/g, '');
+    // セル内で改行していれば改行だけで区切る（選択肢の中に「、」を含めたいとき用）
+    const choices = cs.split(/\n/.test(cs.trim()) ? /\n/ : /[、,，]/).map((s) => s.trim()).filter(Boolean);
     if (!id || id === 'END' || !text || choices.length === 0) return; // 見出し行・空行は飛ばす
     const q = { id, text, choices };
     if (/^(○|〇|◯|o|O|1|yes|はい|複数)/i.test(String(r[3] ?? '').trim())) q.multi = true;
@@ -1211,10 +1240,25 @@ function rowsToQuestions(rows) {
       if (Object.keys(map).length) { if (single && !map['*']) map['*'] = single; q.next = map; }
       else if (single) q.next = single;
     }
+    // F列：出す条件（例「6=ガソリンスタンド」「6=高速道路の入口、高速道路サービスエリア」）
+    const f = String(r[5] ?? '').trim();
+    if (f) {
+      const m = f.split(/[=＝:：]/);
+      const wq = toId(m[0]);
+      const any = (m.slice(1).join('=')).split(/[、,，\/／\n]/).map((s) => s.trim()).filter(Boolean);
+      if (m.length < 2 || !wq || wq === 'END' || any.length === 0) errors.push(`${i + 1}行目：F列「${f}」がわかりません（例：6=ガソリンスタンド）`);
+      else q.when = { q: wq, any };
+    }
     qs.push(q);
   });
   const ids = new Set(qs.map((q) => q.id));
   qs.forEach((q) => {
+    if (q.when) {
+      const wq = qs.find((x) => x.id === q.when.q);
+      if (!wq) errors.push(`No.${q.id.slice(1)}：F列の条件のNo.${q.when.q.slice(1)}がありません`);
+      else q.when.any.filter((c) => !wq.choices.includes(c))
+        .forEach((c) => errors.push(`No.${q.id.slice(1)}：F列の「${c}」はNo.${wq.id.slice(1)}の選択肢にありません`));
+    }
     const tos = typeof q.next === 'string' ? [q.next] : q.next ? Object.values(q.next) : [];
     tos.forEach((to) => { if (to !== 'END' && !ids.has(to)) errors.push(`No.${q.id.slice(1)}：行き先のNo.${to.slice(1)}がありません`); });
   });
@@ -1290,12 +1334,13 @@ $('btn-clear').addEventListener('click', () => {
 // ================= 管理画面 =================
 const label = (id) => (id === 'END' ? '終了' : id);
 function flowText(q) {
+  const cond = q.when ? `（${q.when.q}で「${q.when.any.join('」か「')}」を選んだ人だけ）` : '';
   if (q.next && typeof q.next === 'object') {
     const parts = q.choices.filter((c) => q.next[c]).map((c) => `${c}→${label(q.next[c])}`);
     if (q.next['*']) parts.push(`それ以外→${label(q.next['*'])}`);
-    return parts.join('、');
+    return parts.join('、') + cond;
   }
-  return '→ ' + label(nextId(q, null));
+  return '→ ' + label(nextId(q, null)) + cond;
 }
 function renderAdmin() {
   $('resp-count').textContent = loadJSON(KEY_R, []).length;
