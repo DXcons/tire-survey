@@ -841,7 +841,11 @@ const DemoAnim = (() => {
 // ================= 質問の定義（アンケート図.png のフロー） =================
 // id：質問の番号 / multi：複数選択 / next：次の質問
 //   next が文字列 → 常にその質問へ、オブジェクト → 選んだ選択肢ごとに分岐（'*' はそれ以外）、'END' → 終了
-//   when：{ q: 質問id, any: [選択肢...] } → その質問でどれかを選んだ人にだけ出す（選んでいなければ飛ばして next へ）
+//   when：その質問の答えで、出すかどうかを決める（出さないときは飛ばして next へ）
+//     { q: 質問id, any: [選択肢...] } → どれかを選んだ人だけ / min: 2 → 2つ以上選んだ人だけ / none: [選択肢...] → それを選んでいない人だけ
+//   choicesFrom：質問id → その質問で選んだものを選択肢にする（「その中で一番は？」用）。fromExclude：そのとき選択肢から外すもの
+//     choicesFrom の質問に min を付けると、外したあとに残った数で判断する
+// ※ 質問の番号は CSV の列名に使うので、すでに回答を集めた質問の番号は変えない（新しい質問は Q10 から）。並び順はこの配列の順
 const DEFAULT_QUESTIONS = [
   { id: 'Q1', text: '車検以外で、ご自宅等でタイヤの点検を普段からおこないますか？',
     choices: ['はい', 'いいえ'], next: { 'はい': 'Q2', 'いいえ': 'Q3' } },
@@ -854,13 +858,19 @@ const DEFAULT_QUESTIONS = [
   { id: 'Q5', text: '動画のサービスで、嫌な点はどこですか？', multi: true,
     choices: ['撮影される点', '不安を煽られる', 'タイヤ購入に誘導されそう'], next: 'END' },
   { id: 'Q6', text: 'このようなサービスを受けられると嬉しいのは、どんな場所ですか？', multi: true,
-    choices: ['ガソリンスタンド', '高速道路の入口', '高速道路サービスエリア', 'スーパーや出先の駐車場', 'ご自身のスマホアプリ'], next: 'Q7' },
+    choices: ['ガソリンスタンド', '高速道路の入口', '高速道路サービスエリア', 'スーパーや出先の駐車場', 'ご自身のスマホアプリ'], next: 'Q10' },
+  { id: 'Q10', text: 'その中でも一番はどれですか？',
+    when: { q: 'Q6', min: 2 }, choicesFrom: 'Q6', choices: [], next: 'Q7' },
   { id: 'Q7', text: 'なぜガソリンスタンドを選びましたか？', multi: true,
     when: { q: 'Q6', any: ['ガソリンスタンド'] },
     choices: ['車やタイヤを意識する場所だから', '普段から行く場所だから', 'タイヤを売ってるから'], next: 'Q8' },
   { id: 'Q8', text: 'なぜ高速道路を選びましたか？', multi: true,
     when: { q: 'Q6', any: ['高速道路の入口', '高速道路サービスエリア'] },
-    choices: ['タイヤのバーストが怖いから', '長距離走行は燃費が気になるから', 'しっかり止まって、しっかり曲がってほしいから', '普段いかない場所への移動は不安だから'], next: 'Q9' },
+    choices: ['タイヤのバーストが怖いから', '長距離走行は燃費が気になるから', 'しっかり止まって、しっかり曲がってほしいから', '普段いかない場所への移動は不安だから'], next: 'Q11' },
+  { id: 'Q11', text: '新しいタイヤを選ぶ際に何を参考に選んでいますか？', multi: true,
+    choices: ['店員のお勧めを参考にしている', 'CMを参考にしている', '今履いているタイヤと同じタイヤを選択する', '自分で調べて決めている', 'その他'], next: 'Q12' },
+  { id: 'Q12', text: 'その中で一番優先しているものに近いものはどれでしょうか？',
+    when: { q: 'Q11', min: 2 }, choicesFrom: 'Q11', fromExclude: ['その他'], choices: [], next: 'Q9' },
   { id: 'Q9', text: '新しいタイヤを選ぶときに困ることはありますか？', multi: true,
     choices: ['いつ交換すべきか分かりづらい', '自分にとって嬉しい機能（燃費、静粛性、長持ち等）がどれか分かりづらい', '費用対効果が分からない'], next: 'END' },
 ];
@@ -869,7 +879,7 @@ const KEY_Q = 'tireSurvey.questions.v2';
 const KEY_R = 'tireSurvey.responses';
 const KEY_SITE = 'tireSurvey.site';
 const THANKS_MS = 6000;      // お礼画面から最初の画面に戻るまで
-const IDLE_MS = 120000;      // 回答途中で放置されたらリセット
+const IDLE_MS = 0;           // 回答途中で放置されたらはじめの画面に戻すまでの時間（0＝戻さない。2分にするなら 120000）
 const MULTI_SEP = ' / ';     // CSVで複数選択をつなぐ文字
 
 const $ = (id) => document.getElementById(id);
@@ -913,12 +923,31 @@ function targets(q) {   // この質問から進む可能性のある質問id
   return [...set];
 }
 // when 付きの質問：出す条件を満たすか。true＝出す、false＝飛ばす、null＝まだ分からない（条件の質問に未回答）
+function pickedOf(id) {   // その質問で選んだもの（配列）。未回答なら null
+  const x = session && session.answers[id];
+  return x ? (Array.isArray(x.a) ? x.a : [x.a]) : null;
+}
 function shown(q) {
-  if (!q.when) return true;
-  const x = session && session.answers[q.when.q];
-  if (!x) return null;
-  const picked = Array.isArray(x.a) ? x.a : [x.a];
-  return q.when.any.some((c) => picked.includes(c));
+  const w = q.when;
+  if (!w) return true;
+  const picked = pickedOf(w.q);
+  if (!picked) return null;
+  if (w.any && w.any.length && !w.any.some((c) => picked.includes(c))) return false;
+  const n = q.choicesFrom === w.q ? choicesOf(q).length : picked.length;   // 選択肢から外すものは数えない
+  if (w.min && n < w.min) return false;
+  if (w.none && w.none.some((c) => picked.includes(c))) return false;
+  return true;
+}
+function choicesOf(q) {   // choicesFrom があれば、前の質問で選んだものを選択肢にする
+  if (!q.choicesFrom) return q.choices;
+  return (pickedOf(q.choicesFrom) || []).filter((c) => !(q.fromExclude || []).includes(c));
+}
+function whenText(w) {   // 管理画面用の条件の説明
+  const p = [];
+  if (w.any && w.any.length) p.push(`「${w.any.join('」か「')}」を選んだ`);
+  if (w.min) p.push(`${w.min}つ以上選んだ`);
+  if (w.none && w.none.length) p.push(`「${w.none.join('」「')}」を選んでいない`);
+  return `（${w.q}で${p.join('・')}人だけ）`;
 }
 function skipHidden(id) {   // 出さない質問を飛ばして、実際に出す質問idを返す
   const seen = new Set();
@@ -968,7 +997,7 @@ function renderQuestion() {
   const picked = new Set(Array.isArray(prev) ? prev : prev != null ? [prev] : []);
   const box = $('choices');
   box.innerHTML = '';
-  q.choices.forEach((c) => {
+  choicesOf(q).forEach((c) => {
     const b = document.createElement('button');
     b.className = 'choice';
     if (q.multi) { const m = document.createElement('span'); m.className = 'box'; b.appendChild(m); }
@@ -1053,7 +1082,7 @@ function backToStart() {
 
 function resetIdle() {
   clearTimeout(idleTimer);
-  if (session) idleTimer = setTimeout(backToStart, IDLE_MS);
+  if (session && IDLE_MS > 0) idleTimer = setTimeout(backToStart, IDLE_MS);
 }
 
 $('btn-start').addEventListener('click', startSurvey);
@@ -1215,9 +1244,13 @@ function rowsToQuestions(rows) {
     const text = String(r[1] ?? '').trim();
     const cs = String(r[2] ?? '').replace(/\r/g, '');
     // セル内で改行していれば改行だけで区切る（選択肢の中に「、」を含めたいとき用）
-    const choices = cs.split(/\n/.test(cs.trim()) ? /\n/ : /[、,，]/).map((s) => s.trim()).filter(Boolean);
-    if (!id || id === 'END' || !text || choices.length === 0) return; // 見出し行・空行は飛ばす
+    // 「6の回答」と書くと、No.6で選んだものを選択肢にする。「11の回答（その他を除く）」で外すものも書ける
+    const from = cs.trim().match(/^[QqＱｑ]?([0-9０-９]+)\s*の回答(?:から)?\s*(?:[（(](.+)を除く[)）])?/);
+    const choices = from ? [] : cs.split(/\n/.test(cs.trim()) ? /\n/ : /[、,，]/).map((s) => s.trim()).filter(Boolean);
+    if (!id || id === 'END' || !text || (!from && choices.length === 0)) return; // 見出し行・空行は飛ばす
     const q = { id, text, choices };
+    if (from) q.choicesFrom = toId(from[1]);
+    if (from && from[2]) q.fromExclude = from[2].split(/[、,，\/／]/).map((s) => s.trim().replace(/^[「『]|[」』]$/g, '')).filter(Boolean);
     if (/^(○|〇|◯|o|O|1|yes|はい|複数)/i.test(String(r[3] ?? '').trim())) q.multi = true;
     const e = String(r[4] ?? '').trim();
     if (e) {
@@ -1240,24 +1273,44 @@ function rowsToQuestions(rows) {
       if (Object.keys(map).length) { if (single && !map['*']) map['*'] = single; q.next = map; }
       else if (single) q.next = single;
     }
-    // F列：出す条件（例「6=ガソリンスタンド」「6=高速道路の入口、高速道路サービスエリア」）
+    // F列：出す条件。例「6=ガソリンスタンド」「6=高速道路の入口、高速道路サービスエリア」
+    //   「6=2つ以上」＝2つ以上選んだ人だけ、「11=2つ以上、その他を選んでいない」＝さらに「その他」を選んでいない人だけ
     const f = String(r[5] ?? '').trim();
     if (f) {
       const m = f.split(/[=＝:：]/);
       const wq = toId(m[0]);
-      const any = (m.slice(1).join('=')).split(/[、,，\/／\n]/).map((s) => s.trim()).filter(Boolean);
-      if (m.length < 2 || !wq || wq === 'END' || any.length === 0) errors.push(`${i + 1}行目：F列「${f}」がわかりません（例：6=ガソリンスタンド）`);
-      else q.when = { q: wq, any };
+      const toks = (m.slice(1).join('=')).split(/[、,，\/／\n]/).map((s) => s.trim()).filter(Boolean);
+      if (m.length < 2 || !wq || wq === 'END' || toks.length === 0) errors.push(`${i + 1}行目：F列「${f}」がわかりません（例：6=ガソリンスタンド）`);
+      else {
+        const w = { q: wq, any: [] };
+        toks.forEach((t) => {
+          const n = t.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xFEE0)).match(/^(\d+)\s*(つ|個)?以上$/);
+          const no = t.match(/^(.+)を選んでいない$/);
+          if (n) w.min = Number(n[1]);
+          else if (no) (w.none = w.none || []).push(no[1].replace(/^[「『]|[」』]$/g, ''));
+          else w.any.push(t);
+        });
+        q.when = w;
+      }
     }
     qs.push(q);
   });
   const ids = new Set(qs.map((q) => q.id));
   qs.forEach((q) => {
+    const no = q.id.slice(1);
     if (q.when) {
       const wq = qs.find((x) => x.id === q.when.q);
-      if (!wq) errors.push(`No.${q.id.slice(1)}：F列の条件のNo.${q.when.q.slice(1)}がありません`);
-      else q.when.any.filter((c) => !wq.choices.includes(c))
-        .forEach((c) => errors.push(`No.${q.id.slice(1)}：F列の「${c}」はNo.${wq.id.slice(1)}の選択肢にありません`));
+      if (!wq) errors.push(`No.${no}：F列の条件のNo.${q.when.q.slice(1)}がありません`);
+      else [...q.when.any, ...(q.when.none || [])].filter((c) => !wq.choices.includes(c))
+        .forEach((c) => errors.push(`No.${no}：F列の「${c}」はNo.${wq.id.slice(1)}の選択肢にありません`));
+    }
+    if (q.choicesFrom) {
+      const fq = qs.find((x) => x.id === q.choicesFrom);
+      if (!fq) errors.push(`No.${no}：C列の「${q.choicesFrom.slice(1)}の回答」のNo.${q.choicesFrom.slice(1)}がありません`);
+      else if (!fq.multi) errors.push(`No.${no}：C列で使うNo.${fq.id.slice(1)}は複数選択の質問にしてください`);
+      else (q.fromExclude || []).filter((c) => !fq.choices.includes(c))
+        .forEach((c) => errors.push(`No.${no}：C列の「${c}」はNo.${fq.id.slice(1)}の選択肢にありません`));
+      if (q.next && typeof q.next === 'object') errors.push(`No.${no}：「〜の回答」を選択肢にした質問では、E列で答えごとに分けられません`);
     }
     const tos = typeof q.next === 'string' ? [q.next] : q.next ? Object.values(q.next) : [];
     tos.forEach((to) => { if (to !== 'END' && !ids.has(to)) errors.push(`No.${q.id.slice(1)}：行き先のNo.${to.slice(1)}がありません`); });
@@ -1334,7 +1387,7 @@ $('btn-clear').addEventListener('click', () => {
 // ================= 管理画面 =================
 const label = (id) => (id === 'END' ? '終了' : id);
 function flowText(q) {
-  const cond = q.when ? `（${q.when.q}で「${q.when.any.join('」か「')}」を選んだ人だけ）` : '';
+  const cond = q.when ? whenText(q.when) : '';
   if (q.next && typeof q.next === 'object') {
     const parts = q.choices.filter((c) => q.next[c]).map((c) => `${c}→${label(q.next[c])}`);
     if (q.next['*']) parts.push(`それ以外→${label(q.next['*'])}`);
@@ -1355,11 +1408,11 @@ function renderAdmin() {
     const f = document.createElement('span');
     f.className = 'flow';
     f.textContent = flowText(q);
-    li.append(t, document.createElement('br'), q.choices.join(' / '), document.createElement('br'), f);
+    li.append(t, document.createElement('br'), q.choicesFrom ? `（${q.choicesFrom}で選んだものから1つ${q.fromExclude ? `。「${q.fromExclude.join('」「')}」は除く` : ''}）` : q.choices.join(' / '), document.createElement('br'), f);
     ul.appendChild(li);
   });
   const lo = pathLen(questions[0].id, false), hi = pathLen(questions[0].id, true);
-  $('start-note').textContent = `全${lo === hi ? lo : lo + '〜' + hi}問・1分ほどで終わります`;
+  $('start-note').textContent = `全${lo === hi ? lo : lo + '〜' + hi}問・2分ほどで終わります`;
 }
 $('btn-admin').addEventListener('click', () => { renderAdmin(); $('admin').classList.add('open'); });
 $('btn-close').addEventListener('click', () => $('admin').classList.remove('open'));
