@@ -843,6 +843,7 @@ const DemoAnim = (() => {
 //   next が文字列 → 常にその質問へ、オブジェクト → 選んだ選択肢ごとに分岐（'*' はそれ以外）、'END' → 終了
 //   when：その質問の答えで、出すかどうかを決める（出さないときは飛ばして next へ）
 //     { q: 質問id, any: [選択肢...] } → どれかを選んだ人だけ / min: 2 → 2つ以上選んだ人だけ / none: [選択肢...] → それを選んでいない人だけ
+//   ranked：複数選択で、押した順を順位にする（答えは押した順の配列。CSVでは左が1位）
 //   choicesFrom：質問id → その質問で選んだものを選択肢にする（「その中で一番は？」用）。fromExclude：そのとき選択肢から外すもの
 //     choicesFrom の質問に min を付けると、外したあとに残った数で判断する
 // ※ 質問の番号は CSV の列名に使うので、すでに回答を集めた質問の番号は変えない（新しい質問は Q10 から）。並び順はこの配列の順
@@ -857,10 +858,8 @@ const DEFAULT_QUESTIONS = [
     choices: ['はい', 'いいえ'], next: 'Q6' },
   { id: 'Q5', text: '動画のサービスで、嫌な点はどこですか？', multi: true,
     choices: ['撮影される点', '不安を煽られる', 'タイヤ購入に誘導されそう'], next: 'END' },
-  { id: 'Q6', text: 'このようなサービスを受けられると嬉しいのは、どんな場所ですか？', multi: true,
-    choices: ['ガソリンスタンド', '高速道路の入口', '高速道路サービスエリア', 'スーパーや出先の駐車場', 'ご自身のスマホアプリ'], next: 'Q10' },
-  { id: 'Q10', text: 'その中で一番受けたい場所はどれですか？',
-    when: { q: 'Q6', min: 2 }, choicesFrom: 'Q6', choices: [], next: 'Q7' },
+  { id: 'Q6', text: 'このようなサービスを受けられると嬉しい場所を、嬉しい順に選んでください（いくつでも）', multi: true, ranked: true,
+    choices: ['ガソリンスタンド', '高速道路の入口', '高速道路サービスエリア', 'スーパーや出先の駐車場', 'ご自身のスマホアプリ'], next: 'Q7' },
   { id: 'Q7', text: 'なぜガソリンスタンドでこのサービスを受けたいと思いましたか？', multi: true,
     when: { q: 'Q6', any: ['ガソリンスタンド'] },
     choices: ['車やタイヤを意識する場所だから', '普段から行く場所だから', 'タイヤを売ってるから'], next: 'Q8' },
@@ -991,10 +990,12 @@ function renderQuestion() {
   $('progress-text').textContent = `${done + 1} 問目`;
   $('progress-fill').style.width = `${(done / total) * 100}%`;
   $('q-text').textContent = q.text;
-  $('q-hint').textContent = q.multi ? '複数選べます。選んだら「次へ」を押してください' : '';
+  $('q-hint').textContent = q.ranked ? '押した順に 1・2・3… と番号がつきます（もう一度押すと外れます）'
+    : q.multi ? '複数選べます。選んだら「次へ」を押してください' : '';
   $('btn-back').textContent = done === 0 ? '← はじめの画面へ' : '← 前の質問へ';
   const prev = session.answers[id] ? session.answers[id].a : null;
   const picked = new Set(Array.isArray(prev) ? prev : prev != null ? [prev] : []);
+  rankOrder = q.ranked ? [...picked].filter((c) => choicesOf(q).includes(c)) : [];
   const box = $('choices');
   box.innerHTML = '';
   choicesOf(q).forEach((c) => {
@@ -1012,8 +1013,12 @@ function renderQuestion() {
   if (q.multi) syncMulti();
 }
 
+let rankOrder = [];   // 順位つきの質問で、押した順に並べた選択肢
 function syncMulti() {
-  document.querySelectorAll('#choices .choice').forEach((b) => { b.querySelector('.box').textContent = b.classList.contains('selected') ? '✓' : ''; });
+  document.querySelectorAll('#choices .choice').forEach((b) => {
+    const r = rankOrder.indexOf(b.dataset.value);   // 順位つきでなければ常に -1
+    b.querySelector('.box').textContent = !b.classList.contains('selected') ? '' : r >= 0 ? String(r + 1) : '✓';
+  });
   $('btn-next').disabled = !document.querySelector('#choices .choice.selected');
 }
 function toggle(q, btn) {
@@ -1024,6 +1029,11 @@ function toggle(q, btn) {
     document.querySelectorAll('#choices .choice').forEach((b) => {
       if (b !== btn && (excl || EXCLUSIVE.test(b.dataset.value))) b.classList.remove('selected');
     });
+  }
+  if (q.ranked) {   // 押した順を覚える（外したものは抜いて、番号を詰める）
+    const sel = new Set([...document.querySelectorAll('#choices .choice.selected')].map((b) => b.dataset.value));
+    rankOrder = rankOrder.filter((c) => sel.has(c) && c !== btn.dataset.value);
+    if (on) rankOrder.push(btn.dataset.value);
   }
   syncMulti();
 }
@@ -1037,7 +1047,7 @@ function answerSingle(q, choice, btn) {
 }
 $('btn-next').addEventListener('click', () => {
   const q = qById(session.path[session.path.length - 1]);
-  const vals = [...document.querySelectorAll('#choices .choice.selected')].map((b) => b.dataset.value);
+  const vals = q.ranked ? [...rankOrder] : [...document.querySelectorAll('#choices .choice.selected')].map((b) => b.dataset.value);
   if (vals.length) commit(q, vals);
 });
 
@@ -1229,7 +1239,7 @@ $('btn-video-reset').addEventListener('click', async () => {
 });
 
 // ================= 質問の差し替え（Excel） =================
-// A=No, B=質問, C=選択肢（、区切り）, D=複数選択（○）, E=次の質問, F=出す条件（例：6=ガソリンスタンド）
+// A=No, B=質問, C=選択肢（、区切り）, D=複数選択（○、順位つきは「順位」）, E=次の質問, F=出す条件（例：6=ガソリンスタンド）
 function toId(v) {
   const s = String(v ?? '').trim().replace(/^[QqＱｑ]/, '');
   if (/^(終了|おわり|END)$/i.test(s)) return 'END';
@@ -1251,7 +1261,9 @@ function rowsToQuestions(rows) {
     const q = { id, text, choices };
     if (from) q.choicesFrom = toId(from[1]);
     if (from && from[2]) q.fromExclude = from[2].split(/[、,，\/／]/).map((s) => s.trim().replace(/^[「『]|[」』]$/g, '')).filter(Boolean);
-    if (/^(○|〇|◯|o|O|1|yes|はい|複数)/i.test(String(r[3] ?? '').trim())) q.multi = true;
+    const d = String(r[3] ?? '').trim();
+    if (/^(○|〇|◯|o|O|1|yes|はい|複数|順)/i.test(d)) q.multi = true;
+    if (/順/.test(d)) q.ranked = true;   // 「順位」＝押した順に順位をつける
     const e = String(r[4] ?? '').trim();
     if (e) {
       const parts = e.split(/[、,，\n]/).map((s) => s.trim()).filter(Boolean);
@@ -1404,7 +1416,7 @@ function renderAdmin() {
   questions.forEach((q) => {
     const li = document.createElement('li');
     const t = document.createElement('b');
-    t.textContent = `${q.id}　${q.text}${q.multi ? '（複数選択）' : ''}`;
+    t.textContent = `${q.id}　${q.text}${q.ranked ? '（複数選択・押した順に順位）' : q.multi ? '（複数選択）' : ''}`;
     const f = document.createElement('span');
     f.className = 'flow';
     f.textContent = flowText(q);
