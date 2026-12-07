@@ -64,6 +64,7 @@
   .progress-fill { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
   .progress-text { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
   .q-text { font-size: clamp(20px, 3.2vw, 30px); font-weight: 700; line-height: 1.45; margin: 2px 0 4px; }
+  .q-text .em { color: #e05a00; }   /* 質問文で目立たせる言葉（オレンジ） */
   .q-sub { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 10px; }
   .q-hint { font-size: clamp(15px, 2vw, 18px); color: var(--accent); font-weight: 700; margin: 0; }
   .btn-next { display: none; flex: none; padding: 10px 40px; font-size: clamp(18px, 2.4vw, 22px); }
@@ -843,6 +844,7 @@ const DemoAnim = (() => {
 //   next が文字列 → 常にその質問へ、オブジェクト → 選んだ選択肢ごとに分岐（'*' はそれ以外）、'END' → 終了
 //   when：その質問の答えで、出すかどうかを決める（出さないときは飛ばして next へ）
 //     { q: 質問id, any: [選択肢...] } → どれかを選んだ人だけ / min: 2 → 2つ以上選んだ人だけ / none: [選択肢...] → それを選んでいない人だけ
+//   em：質問文の中でオレンジ色にして目立たせる言葉
 //   ranked：複数選択で、押した順を順位にする（答えは押した順の配列。CSVでは左が1位）
 //   choicesFrom：質問id → その質問で選んだものを選択肢にする（「その中で一番は？」用）。fromExclude：そのとき選択肢から外すもの
 //     choicesFrom の質問に min を付けると、外したあとに残った数で判断する
@@ -859,6 +861,7 @@ const DEFAULT_QUESTIONS = [
   { id: 'Q5', text: '動画のサービスで、嫌な点はどこですか？', multi: true,
     choices: ['撮影される点', '不安を煽られる', 'タイヤ購入に誘導されそう'], next: 'END' },
   { id: 'Q6', text: 'このようなサービスを受けられると嬉しい場所を、嬉しい順に選んでください（いくつでも）', multi: true, ranked: true,
+    em: '嬉しい順に',
     choices: ['ガソリンスタンド', '高速道路の入口', '高速道路サービスエリア', 'スーパーや出先の駐車場', 'ご自身のスマホアプリ'], next: 'Q7' },
   { id: 'Q7', text: 'なぜガソリンスタンドでこのサービスを受けたいと思いましたか？', multi: true,
     when: { q: 'Q6', any: ['ガソリンスタンド'] },
@@ -989,7 +992,14 @@ function renderQuestion() {
   const total = done + pathLen(id, true);
   $('progress-text').textContent = `${done + 1} 問目`;
   $('progress-fill').style.width = `${(done / total) * 100}%`;
-  $('q-text').textContent = q.text;
+  const qt = $('q-text'), at = q.em ? q.text.indexOf(q.em) : -1;
+  qt.textContent = '';
+  if (at < 0) qt.textContent = q.text;
+  else {   // em の言葉だけオレンジ色にする
+    const em = document.createElement('span');
+    em.className = 'em'; em.textContent = q.em;
+    qt.append(q.text.slice(0, at), em, q.text.slice(at + q.em.length));
+  }
   $('q-hint').textContent = q.ranked ? '押した順に 1・2・3… と番号がつきます（もう一度押すと外れます）'
     : q.multi ? '複数選べます。選んだら「次へ」を押してください' : '';
   $('btn-back').textContent = done === 0 ? '← はじめの画面へ' : '← 前の質問へ';
@@ -1251,7 +1261,9 @@ function rowsToQuestions(rows) {
   rows.forEach((r, i) => {
     if (!r || r.length < 3) return;
     const id = toId(r[0]);
-    const text = String(r[1] ?? '').trim();
+    let text = String(r[1] ?? '').trim();
+    const emM = text.match(/\*\*(.+?)\*\*/);   // B列で **言葉** と囲むと、その言葉をオレンジ色にする
+    if (emM) text = text.replace(/\*\*/g, '');
     const cs = String(r[2] ?? '').replace(/\r/g, '');
     // セル内で改行していれば改行だけで区切る（選択肢の中に「、」を含めたいとき用）
     // 「6の回答」と書くと、No.6で選んだものを選択肢にする。「11の回答（その他を除く）」で外すものも書ける
@@ -1259,6 +1271,7 @@ function rowsToQuestions(rows) {
     const choices = from ? [] : cs.split(/\n/.test(cs.trim()) ? /\n/ : /[、,，]/).map((s) => s.trim()).filter(Boolean);
     if (!id || id === 'END' || !text || (!from && choices.length === 0)) return; // 見出し行・空行は飛ばす
     const q = { id, text, choices };
+    if (emM) q.em = emM[1];
     if (from) q.choicesFrom = toId(from[1]);
     if (from && from[2]) q.fromExclude = from[2].split(/[、,，\/／]/).map((s) => s.trim().replace(/^[「『]|[」』]$/g, '')).filter(Boolean);
     const d = String(r[3] ?? '').trim();
